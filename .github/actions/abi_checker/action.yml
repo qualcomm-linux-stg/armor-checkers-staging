@@ -378,87 +378,87 @@
           name: abichecker-reports
           path: ${{ github.workspace }}/abichecker_reports
 
-      - name: Upload metadata to S3
-        if: ${{ steps.run-abi.outputs.abi_result != '' }}
-        continue-on-error: true
-        shell: bash
-        run: |
-          set -euo pipefail
+      # - name: Upload metadata to S3
+      #   if: ${{ steps.run-abi.outputs.abi_result != '' }}
+      #   continue-on-error: true
+      #   shell: bash
+      #   run: |
+      #     set -euo pipefail
 
-          FOLDER="$GITHUB_WORKSPACE/abichecker_reports"
-          META="$FOLDER/abi_metadata.json"
-          MANIFEST="$GITHUB_WORKSPACE/abi_manifest.tsv"
+      #     FOLDER="$GITHUB_WORKSPACE/abichecker_reports"
+      #     META="$FOLDER/abi_metadata.json"
+      #     MANIFEST="$GITHUB_WORKSPACE/abi_manifest.tsv"
 
-          s3_ok="false"
+      #     s3_ok="false"
 
-          # Preconditions relaxed: warn instead of exit 1
-          if [[ ! -s "$META" ]]; then
-            echo "::warning :: abi_metadata.json not found or empty; skipping S3 upload"
-            echo "s3_upload=$s3_ok" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+      #     # Preconditions relaxed: warn instead of exit 1
+      #     if [[ ! -s "$META" ]]; then
+      #       echo "::warning :: abi_metadata.json not found or empty; skipping S3 upload"
+      #       echo "s3_upload=$s3_ok" >> "$GITHUB_OUTPUT"
+      #       exit 0
+      #     fi
 
-          if ! jq -e . "$META" >/dev/null 2>&1; then
-            echo "::warning :: abi_metadata.json is not valid JSON; skipping S3 upload"
-            echo "s3_upload=$s3_ok" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+      #     if ! jq -e . "$META" >/dev/null 2>&1; then
+      #       echo "::warning :: abi_metadata.json is not valid JSON; skipping S3 upload"
+      #       echo "s3_upload=$s3_ok" >> "$GITHUB_OUTPUT"
+      #       exit 0
+      #     fi
 
-          if [[ -s "$MANIFEST" ]]; then
-            if ! jq -e '.binaries | length > 0' "$META" >/dev/null 2>&1; then
-              echo "::warning :: abi_metadata.json: binaries empty but manifest had entries; skipping S3 upload"
-              echo "s3_upload=$s3_ok" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          fi
+      #     if [[ -s "$MANIFEST" ]]; then
+      #       if ! jq -e '.binaries | length > 0' "$META" >/dev/null 2>&1; then
+      #         echo "::warning :: abi_metadata.json: binaries empty but manifest had entries; skipping S3 upload"
+      #         echo "s3_upload=$s3_ok" >> "$GITHUB_OUTPUT"
+      #         exit 0
+      #       fi
+      #     fi
 
-          BUCKET="s3://qli-prd-armor-gh-artifacts"
-          YYYY="$(date -u +'%Y')"; MM="$(date -u +'%m')"; DD="$(date -u +'%d')"; HH="$(date -u +'%H')"
-          HOST="$(printf '%s' "${{ github.server_url }}" | sed -E 's#^[a-zA-Z]+://##; s#/.*$##')"
-          PREFIX="${YYYY}/${MM}/${DD}/${HH}/${HOST}/${{ github.repository }}/${GITHUB_REF_NAME}/${{ github.run_id }}/files"
+      #     BUCKET="s3://qli-prd-armor-gh-artifacts"
+      #     YYYY="$(date -u +'%Y')"; MM="$(date -u +'%m')"; DD="$(date -u +'%d')"; HH="$(date -u +'%H')"
+      #     HOST="$(printf '%s' "${{ github.server_url }}" | sed -E 's#^[a-zA-Z]+://##; s#/.*$##')"
+      #     PREFIX="${YYYY}/${MM}/${DD}/${HH}/${HOST}/${{ github.repository }}/${GITHUB_REF_NAME}/${{ github.run_id }}/files"
 
-          echo "Uploading artifacts to Destination: ${BUCKET}/${PREFIX}"
+      #     echo "Uploading artifacts to Destination: ${BUCKET}/${PREFIX}"
 
-          max_tries=3
-          tries=0
-          rc=1
-          last_err=""
+      #     max_tries=3
+      #     tries=0
+      #     rc=1
+      #     last_err=""
 
-          while [[ $tries -lt $max_tries && $rc -ne 0 ]]; do
-            tries=$((tries+1))
-            set +e
-            ERR_FILE="$(mktemp)"
-            aws s3 cp "${META}" "${BUCKET}/${PREFIX}/abi_metadata.json" \
-              --content-type "application/json" \
-              --only-show-errors \
-              2> "${ERR_FILE}"
-            rc=$?
-            set -e
+      #     while [[ $tries -lt $max_tries && $rc -ne 0 ]]; do
+      #       tries=$((tries+1))
+      #       set +e
+      #       ERR_FILE="$(mktemp)"
+      #       aws s3 cp "${META}" "${BUCKET}/${PREFIX}/abi_metadata.json" \
+      #         --content-type "application/json" \
+      #         --only-show-errors \
+      #         2> "${ERR_FILE}"
+      #       rc=$?
+      #       set -e
 
-            if [[ $rc -ne 0 ]]; then
-              last_err="$(cat "${ERR_FILE}" || true)"
-              rm -f "${ERR_FILE}"
+      #       if [[ $rc -ne 0 ]]; then
+      #         last_err="$(cat "${ERR_FILE}" || true)"
+      #         rm -f "${ERR_FILE}"
 
-              # Sleep only if more attempts remain
-              if [[ $tries -lt $max_tries ]]; then
-                echo "Retrying in 3s..."
-                sleep 5
-              fi
-            else
-              # Success
-              rm -f "${ERR_FILE}"
-            fi
-          done
+      #         # Sleep only if more attempts remain
+      #         if [[ $tries -lt $max_tries ]]; then
+      #           echo "Retrying in 3s..."
+      #           sleep 5
+      #         fi
+      #       else
+      #         # Success
+      #         rm -f "${ERR_FILE}"
+      #       fi
+      #     done
 
-          if [[ $rc -eq 0 ]]; then
-            echo "S3 upload succeeded."
-            s3_ok="true"
-          else
-            echo "::warning :: S3 upload FAILED after ${max_tries} attempts"
-            echo "::warning :: Reason: ${last_err:-No error output captured}"
-          fi
+      #     if [[ $rc -eq 0 ]]; then
+      #       echo "S3 upload succeeded."
+      #       s3_ok="true"
+      #     else
+      #       echo "::warning :: S3 upload FAILED after ${max_tries} attempts"
+      #       echo "::warning :: Reason: ${last_err:-No error output captured}"
+      #     fi
 
-          echo "s3_upload=$s3_ok" >> "$GITHUB_OUTPUT"
+      #     echo "s3_upload=$s3_ok" >> "$GITHUB_OUTPUT"
 
       - name: ABI check result
         if: ${{ steps.run-abi.outputs.abi_result != '' }}

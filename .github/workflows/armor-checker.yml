@@ -19,6 +19,13 @@ on:
         required: false
         type: string
         default: ''
+    # Needed only for the S3 upload at the end. The caller passes them (or "secrets: inherit"); without them the
+    # checks run as always and the upload job only warns. Pull requests from forks never get secrets.
+    secrets:
+      AWS_ACCESS_KEY_ID:
+        required: false
+      AWS_SECRET_ACCESS_KEY:
+        required: false
 
 permissions:
   contents: read
@@ -65,3 +72,28 @@ jobs:
           repo:         ${{ needs.prepare.outputs.repo }}
           branch-name:  ${{ needs.prepare.outputs.branch_name }}
           build-script: ${{ needs.prepare.outputs.build_script }}
+
+  # The S3 upload is a job of its own, on its own runner, so the AWS keys never meet the code the checks above run.
+  # It also runs when a check failed (that is when there is something to report); a failure of the upload job never
+  # fails the pull request (see s3-upload.yml).
+  api-s3-upload:
+    name: Upload API reports to S3
+    needs: armor-api-check
+    if: ${{ !cancelled() && needs.armor-api-check.result != 'skipped' }}
+    uses: qualcomm-linux-stg/armor-checkers-staging/.github/workflows/s3-upload.yml@trusted_s3-upload
+    with:
+      kind: api
+    secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+
+  abi-s3-upload:
+    name: Upload ABI reports to S3
+    needs: abi-check
+    if: ${{ !cancelled() && needs.abi-check.result != 'skipped' }}
+    uses: qualcomm-linux-stg/armor-checkers-staging/.github/workflows/s3-upload.yml@trusted_s3-upload
+    with:
+      kind: abi
+    secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}

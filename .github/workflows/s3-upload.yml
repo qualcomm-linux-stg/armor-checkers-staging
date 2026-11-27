@@ -1,0 +1,184 @@
+# ARMOR S3 upload (reusable workflow).
+#
+# Called by armor-checker.yml once after the API check (kind: api) and once after the ABI check (kind: abi).
+# It runs whenever it is called, without looking at the event: the checks run on pull requests only.
+# It is its own job on its own GitHub-hosted runner: the AWS keys never reach the job that runs the pull request's
+# code (the ABI build script, a fork's workflow files). It takes the report artifact that the check job uploaded in
+# THIS run, treats it as untrusted data and only then writes it to S3:
+#
+#   1. download   the artifact of this run, as the raw zip (not unpacked)
+#   2. validate   .github/s3_upload/check_zips.py: only .txt, .json, .html and .log files, no scripts, programs,
+#      + unpack   archives, symlinks or unsafe names; only a zip that passed is unpacked, all of it
+#   3. upload     the same `aws s3 cp` the S3 steps of the old checkers ran: api = the whole folder, abi = only
+#                 abi_metadata.json (as JSON); the only step that gets the AWS keys
+#
+# A step that fails fails the job at once and nothing after it runs: a zip that fails the validation or the check is
+# never uploaded. If every step passes, the job passes. A red job never blocks a pull request (continue-on-error on
+# the job), like the S3 step of the old checkers did not fail the check either. No AWS keys in the run (pull
+# requests from forks never get secrets) is only a warning.
+#
+# S3 path, the same as the old S3 steps built it:
+#   s3://<bucket>/<yyyy>/<mm>/<dd>/<hh>/<host>/<owner>/<repo>/<GITHUB_REF_NAME>/<run_id>/files/...
+
+name: ARMOR S3 upload
+
+on:
+  workflow_call:
+    inputs:
+      kind:
+        description: "Which report to upload: api or abi"
+        required: true
+        type: string
+    secrets:
+      AWS_ACCESS_KEY_ID:
+        required: false
+      AWS_SECRET_ACCESS_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    name: Validate and upload the ${{ inputs.kind }} reports to S3
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 20
+    env:
+      S3_BUCKET: qli-stg-armor-gh-artifacts          # staging bucket
+      KIND: ${{ inputs.kind }}
+      # Where the validation scripts come from: the repository and ref of the two s3-upload.yml "uses:" lines in
+      # armor-checker.yml. Change all three together (to main or a tag once this branch is merged).
+      ARMOR_CHECKERS_REPO: qualcomm-linux-stg/armor-checkers-staging
+      ARMOR_CHECKERS_REF: trusted_s3-upload
+    steps:
+      - name: Which artifact
+        id: which
+        run: |
+          case "$KIND" in
+            api) echo "artifact=apichecker-reports" >> "$GITHUB_OUTPUT" ;;
+            abi) echo "artifact=abichecker-reports" >> "$GITHUB_OUTPUT" ;;
+            *)   echo "::error::kind must be api or abi"; exit 1 ;;
+          esac
+
+      - name: Get the validation scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.ARMOR_CHECKERS_REPO }}
+          ref: ${{ env.ARMOR_CHECKERS_REF }}
+          path: armor-checkers
+          sparse-checkout: .github/s3_upload
+          persist-credentials: false
+
+      # skip-decompress: the artifact stays the zip it was uploaded as, so it is checked before anything is unpacked.
+      # Not finding the artifact is normal (the check had nothing to report), not an error.
+      - name: Download the artifact of this run
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ steps.which.outputs.artifact }}
+          path: work/raw
+          skip-decompress: true
+
+      - name: Nothing to upload
+        if: ${{ steps.download.outcome != 'success' }}
+        env:
+          ARTIFACT: ${{ steps.which.outputs.artifact }}
+        run: |
+          echo "::notice::no $ARTIFACT artifact in this run (or it could not be downloaded, see the step above): nothing to upload"
+
+      # The download action names the file after the artifact; give it one fixed name for the steps below.
+      - name: Put the zip in place
+        if: ${{ steps.download.outcome == 'success' }}
+        run: |
+          mapfile -t found < <(find work/raw -type f)
+          if (( ${#found[@]} != 1 )); then
+            echo "::error::expected one file from the artifact download, found ${#found[@]}"
+            exit 1
+          fi
+          mv "${found[0]}" work/artifact.zip
+
+      # Fails the job if the zip holds more than plain data files (the reason is printed). Only a zip that passed is
+      # unpacked, and all of it is: nothing is filtered out. Nothing here uses AWS.
+      - name: Validate the zip and unpack it
+        if: ${{ steps.download.outcome == 'success' }}
+        env:
+          ALLOWED_EXT: "txt json html log"
+        run: python3 -I -B armor-checkers/.github/s3_upload/check_zips.py work/artifact.zip "$ALLOWED_EXT" work/verified
+
+      # The only step that gets the AWS keys, and the only one that runs `aws`. Built like the old S3 steps of the
+      # checkers, with the keys added.
+      - name: Upload to S3
+        if: ${{ steps.download.outcome == 'success' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: us-west-2        # the bucket's region: not a secret
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RETRY_SECONDS: 5                     # pause between the tries
+        run: |
+          set +e -uo pipefail     # the runner starts bash with -e: every failure is handled below instead
+          FOLDER="work/verified"
+          if [[ -z ${AWS_ACCESS_KEY_ID:-} || -z ${AWS_SECRET_ACCESS_KEY:-} ]]; then
+            echo "::warning::the AWS secrets are not available in this run (a pull request from a fork never gets secrets, or the caller did not pass them): nothing is uploaded"
+            exit 0
+          fi
+          BUCKET="s3://${S3_BUCKET}"
+          YYYY="$(date -u +'%Y')"
+          MM="$(date -u +'%m')"
+          DD="$(date -u +'%d')"
+          HH="$(date -u +'%H')"
+          HOST="$(printf '%s' "$SERVER_URL" | sed -E 's#^[a-zA-Z]+://##; s#/.*$##')"
+          PREFIX="${YYYY}/${MM}/${DD}/${HH}/${HOST}/${REPOSITORY}/${GITHUB_REF_NAME}/${RUN_ID}/files"
+          echo "Uploading artifacts to Destination: ${BUCKET}/${PREFIX}"
+          if [[ $KIND == api ]]; then
+            find "$FOLDER" -type f -printf '   %P  (%s bytes)\n' | sort
+          else
+            find "$FOLDER" -name abi_metadata.json -type f -printf '   %P  (%s bytes)\n'
+          fi
+          ERR_FILE="$(mktemp)"
+
+          # One try. Each try starts the error file anew, so what is shown at the end is the last error.
+          upload() {
+            if [[ $KIND == api ]]; then
+              # the old API step: the whole folder
+              aws s3 cp "$FOLDER" "${BUCKET}/${PREFIX}" \
+                --recursive \
+                --content-type "application/octet-stream" \
+                --only-show-errors \
+                2> "$ERR_FILE"
+            else
+              # the old ABI step: only abi_metadata.json, as JSON (the abidiff reports are not uploaded)
+              aws s3 cp "$FOLDER/abi_metadata.json" "${BUCKET}/${PREFIX}/abi_metadata.json" \
+                --content-type "application/json" \
+                --only-show-errors \
+                2> "$ERR_FILE"
+            fi
+          }
+
+          # Up to 3 tries, as the old ABI step.
+          max_tries=3
+          tries=0
+          rc=1
+          while [[ $tries -lt $max_tries && $rc -ne 0 ]]; do
+            tries=$((tries + 1))
+            upload
+            rc=$?
+            if [[ $rc -ne 0 && $tries -lt $max_tries ]]; then
+              echo "Upload failed (try ${tries} of ${max_tries}), retrying in ${RETRY_SECONDS}s..."
+              sleep "$RETRY_SECONDS"
+            fi
+          done
+          if [[ ${rc} -eq 0 ]]; then
+            echo "S3 upload succeeded (try ${tries} of ${max_tries})."
+          else
+            reason="$(cat "$ERR_FILE")"
+            echo "::error :: S3 upload FAILED after ${tries} tries (rc=${rc})."
+            echo "::error :: Reason: ${reason:-No error output captured}"
+            rm -f "$ERR_FILE"
+            exit 1
+          fi
+          rm -f "$ERR_FILE"
