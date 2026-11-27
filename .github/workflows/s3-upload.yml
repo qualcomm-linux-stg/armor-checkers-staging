@@ -50,7 +50,7 @@ jobs:
       # Where the validation scripts come from: the repository and ref of the two s3-upload.yml "uses:" lines in
       # armor-checker.yml. Change all three together (to main or a tag once this branch is merged).
       ARMOR_CHECKERS_REPO: qualcomm-linux-stg/armor-checkers-staging
-      ARMOR_CHECKERS_REF: trusted_s3-upload
+      ARMOR_CHECKERS_REF: trusted-s3-upload
     steps:
       - name: Which artifact
         id: which
