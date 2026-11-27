@@ -80,7 +80,7 @@ jobs:
     name: Upload API reports to S3
     needs: armor-api-check
     if: ${{ !cancelled() && needs.armor-api-check.result != 'skipped' }}
-    uses: qualcomm-linux-stg/armor-checkers-staging/.github/workflows/s3-upload.yml@trusted_s3-upload
+    uses: qualcomm-linux-stg/armor-checkers-staging/.github/workflows/s3-upload.yml@trusted-s3-upload
     with:
       kind: api
     secrets:
@@ -91,7 +91,7 @@ jobs:
     name: Upload ABI reports to S3
     needs: abi-check
     if: ${{ !cancelled() && needs.abi-check.result != 'skipped' }}
-    uses: qualcomm-linux-stg/armor-checkers-staging/.github/workflows/s3-upload.yml@trusted_s3-upload
+    uses: qualcomm-linux-stg/armor-checkers-staging/.github/workflows/s3-upload.yml@trusted-s3-upload
     with:
       kind: abi
     secrets:
